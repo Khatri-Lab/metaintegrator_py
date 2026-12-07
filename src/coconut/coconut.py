@@ -903,8 +903,10 @@ def _apply_quantile_normalization(
         idx = batch_labels == plat
         plat_data = combined_data.iloc[:, idx]
 
-        # Calculate rank means across samples in the batch
-        # Ranking uses method="first" so that ties receive the same rank (the first occurrence).
+        # Calculate rank means across samples in the batch.
+        # Ranking uses method="first", so tied values get distinct ranks in order of appearance.
+        # They do not share a rank. R's limma::normalizeQuantiles averages ties instead,
+        # so results can differ from R when a sample has tied values.
         rank_mean = (
             plat_data.stack().groupby(plat_data.rank(method="first").stack().astype(int)).mean()
         )
@@ -1030,7 +1032,8 @@ def _handle_combat_get_phase(
               returned by _split_combat_data.
             - "bayes_params" – the dictionary of estimated bayes parameters returned by _combat_get_params_no_cov
               (e.g., mu, sigma and batch‐specific estimates).
-            - "get_platforms" – a sorted numpy.ndarray of the unique batch identifiers encountered.
+            - "get_platforms" – the batch names, sorted, from _batch_classes. Row j of the batch
+              parameters in "bayes_params" belongs to the j-th name.
     """
     combat_out = _combat_get_params_no_cov(
         combined_data,
@@ -1044,7 +1047,7 @@ def _handle_combat_get_phase(
     return {
         "GSEs": _split_combat_data(gse_list, combat_out["bayesdata"]),
         "bayes_params": combat_out["bayes_params"],
-        "get_platforms": np.unique(batches),
+        "get_platforms": _batch_classes(batches),
     }
 
 
@@ -1060,8 +1063,12 @@ def _handle_combat_have_phase(
 
     In a two‑stage ComBat workflow the get phase estimates the batch‑specific parameters from a reference set of
     samples (often controls). The have phase then uses those parameters to correct a second set of samples.
-    This helper verifies that the batch ordering in the new data matches the reference ordering, applies
-    the parameters, and splits the corrected matrix back into the original GSE objects.
+    This helper checks that the new data has the same batches as the reference,
+    applies the parameters, and splits the corrected matrix back into the original GSE objects.
+
+    Both phases number the batches by sorted name (see _batch_classes).
+    So the order of the samples or the datasets does not matter here.
+    Only the set of batch names must match.
 
     Args:
         gse_list : List[GeneExpressionData]
@@ -1078,8 +1085,8 @@ def _handle_combat_have_phase(
             _combat_apply_params_no_cov (e.g., mu, sigma, and batch‑specific estimates). If None a ValueError
             is raised.
         get_platforms : Optional[NDArray[np.str_]]
-            The array of platform identifiers that was returned by the get phase. It is used to check that the batch
-            ordering in the new data matches the reference ordering. If None a ValueError is raised.
+            The batch names returned by the get phase. They are used to check that the new data
+            has the same batches as the reference. If None a ValueError is raised.
 
     Returns:
         List[GeneExpressionData]
@@ -1090,15 +1097,22 @@ def _handle_combat_have_phase(
     Raises:
         ValueError
             - If either bayes_params or get_platforms is None.
-            - If the batch order in batches differs from that in get_platforms (i.e., the reference and new datasets
-              were not processed in the same order).
+            - If the batches in batches are not the same set as in get_platforms. The message
+              lists the batches found only in the controls and only in the disease samples.
     """
     if bayes_params is None or get_platforms is None:
         raise ValueError("bayes_params and get_platforms are required for 'have' mode")
 
-    current_platforms = np.unique(batches)
-    if not np.array_equal(current_platforms, get_platforms):
-        raise ValueError("Batches not in identical order between controls and cases.")
+    get_names = _batch_classes(get_platforms)
+    current_names = _batch_classes(batches)
+    if not np.array_equal(current_names, get_names):
+        # tolist() gives plain str, so the message reads ['GPL570'] and not np.str_('GPL570').
+        only_controls = sorted(set(get_names.tolist()) - set(current_names.tolist()))
+        only_disease = sorted(set(current_names.tolist()) - set(get_names.tolist()))
+        raise ValueError(
+            "The control and disease samples must have the same batches. "
+            f"Only in controls: {only_controls}. Only in disease samples: {only_disease}."
+        )
 
     print("\nBatches identical between have-params and get-params...")
     combat_data = _combat_apply_params_no_cov(
@@ -1185,6 +1199,58 @@ def get_b_prior(d_hat: NDArray[float]) -> float:
     return (m * s2 + m**3) / s2
 
 
+def _batch_classes(batch: NDArray[np.str_]) -> NDArray[np.str_]:
+    """Return the batch names in the one order every ComBat step uses.
+
+    The order is the sorted order of the names, as R's factor levels.
+    The get step and the have step must number batches the same way,
+    whatever order the samples arrive in.
+    Parameter row ``j`` always belongs to the ``j``-th name here.
+
+    Any fixed order gives the same corrected values.
+    What matters is that every step uses the same one.
+    So string sorting (``"10"`` before ``"2"``) is fine,
+    even though R sorts its integer study labels as numbers.
+
+    Args:
+        batch: One batch name per sample.
+
+    Returns:
+        The unique batch names, sorted.
+    """
+    return np.unique(np.asarray(batch).astype(str))
+
+
+def _check_batch_numbering(
+    design: NDArray[np.float64], batches_idx: List[NDArray[np.intp]]
+) -> None:
+    """Check that the design matrix and the batch index lists number batches the same way.
+
+    Column ``j`` of the design must flag exactly the samples in ``batches_idx[j]``.
+    The OLS fit reads the design, and the empirical Bayes step and the adjustment
+    read the index lists. If the two disagree, each batch gets the effect of
+    another batch. This check stops a later edit from bringing that bug back.
+
+    It compares the full indicator matrix, not only the batch sizes.
+    Two batches of the same size could swap places and still match on sizes.
+
+    Args:
+        design: One-hot design matrix, shape (n_samples, n_batches).
+        batches_idx: Sample indices of each batch, in design column order.
+
+    Raises:
+        ValueError: If the design and the index lists disagree.
+    """
+    expected = np.zeros_like(design)
+    for j, idx in enumerate(batches_idx):
+        expected[idx, j] = 1.0
+    if not np.array_equal(design, expected):
+        raise ValueError(
+            "Internal error: the design matrix and the batch index lists "
+            "number the batches differently."
+        )
+
+
 def _combat_get_params_no_cov(
     dat: pd.DataFrame,
     batch: NDArray[np.str_],
@@ -1198,6 +1264,10 @@ def _combat_get_params_no_cov(
 
     This function implements the "get" phase of ComBat, which estimates the batch effect parameters from the input data.
 
+    Batches are numbered by sorted name (see _batch_classes).
+    Row ``j`` of ``gamma_star`` and ``delta_star`` belongs to the ``j``-th sorted name.
+    The result does not depend on the order of the samples.
+
     Args:
         dat: Gene expression data matrix (genes x samples)
         batch: Array of batch labels for each sample
@@ -1208,11 +1278,15 @@ def _combat_get_params_no_cov(
 
     Returns:
         Dictionary containing normalized data and calculated parameters
+
+    Raises:
+        ValueError: If there are fewer than 2 batches, or if the design matrix and the
+            batch index lists disagree (an internal error).
     """
     # 1. Initialization and Validation
     data_values = dat.values
-    batch_series = pd.Series(batch)
-    classes = batch_series.unique()
+    labels = np.asarray(batch).astype(str)
+    classes = _batch_classes(labels)
     n_batches_count = len(classes)
 
     if n_batches_count < 2:
@@ -1220,9 +1294,13 @@ def _combat_get_params_no_cov(
             f"At least 2 batches are required for ComBat normalization. {n_batches_count} batch(es) found."
         )
 
-    design = pd.get_dummies(batch_series).values.astype(float)
-    batches_idx = [np.where(batch_series == c)[0] for c in classes]
+    # One design column and one index list per batch, both in the order of `classes`.
+    # The design is built by hand and not with pd.get_dummies, so that the design,
+    # the index lists and the parameter rows cannot use different orders.
+    design = (labels[:, None] == classes[None, :]).astype(float)
+    batches_idx = [np.flatnonzero(labels == c) for c in classes]
     n_samples_per_batch = np.array([len(idx) for idx in batches_idx])
+    _check_batch_numbering(design, batches_idx)
 
     if any(n == 0 for n in n_samples_per_batch):
         raise ValueError("Some batches are empty")
@@ -1516,6 +1594,11 @@ def _combat_apply_params_no_cov(
     from a control group) and applies them to a new dataset (usually the
     disease/experimental group).
 
+    Batches are numbered by sorted name (see _batch_classes), as in the get step.
+    Parameter row ``j`` is applied to the ``j``-th sorted name.
+    So ``batch`` must hold the same set of names as the get step.
+    _handle_combat_have_phase checks that before it calls this function.
+
     Args:
         dat: Gene expression data matrix to be corrected
         batch: Array of batch labels for each sample
@@ -1523,12 +1606,15 @@ def _combat_apply_params_no_cov(
 
     Returns:
         Batch-corrected gene expression data matrix
+
+    Raises:
+        ValueError: If there are more batches than parameter rows.
     """
     # 1. Initialization and parameters
     data_values = dat.values
-    batch_series = pd.Series(batch)
-    unique_batches = batch_series.unique()
-    batch_indices = [np.where(batch_series == c)[0] for c in unique_batches]
+    labels = np.asarray(batch).astype(str)
+    unique_batches = _batch_classes(labels)
+    batch_indices = [np.flatnonzero(labels == c) for c in unique_batches]
 
     gamma_star = bayes_params["gamma_star"]
     delta_star = bayes_params["delta_star"]

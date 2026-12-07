@@ -287,7 +287,7 @@ def coconut(
             'gamma_star': np.ndarray,   # Mean shifts
             'delta_star': np.ndarray    # Variance scaling
         },
-        'get_platforms': np.ndarray
+        'get_platforms': np.ndarray     # Batch names, sorted. Parameter row j belongs to name j.
     }
 }
 ```
@@ -553,7 +553,7 @@ COCONUT uses TypedDict for type hints. These are defined in `coconut.coconut`:
     'controlList': {
         'GSEs': List[GeneExpressionData],
         'bayes_params': BayesParams,
-        'get_platforms': np.ndarray
+        'get_platforms': np.ndarray      # Batch names, sorted. Parameter row j belongs to name j.
     }
 }
 ```
