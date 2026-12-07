@@ -76,7 +76,7 @@ def test_debug_coconut_steps(multiple_gse_data):
 
 import os
 import sys
-from typing import Dict, List
+from typing import Dict, List, Sequence, Tuple
 from unittest.mock import patch
 
 import numpy as np
@@ -98,12 +98,15 @@ try:
         BayesParams,
         GeneExpressionData,
         _apply_quantile_normalization,
+        _batch_classes,
+        _check_batch_numbering,
         _combat_apply_params_no_cov,
         _combat_custom,
         _combat_get_params_no_cov,
         _compute_gene_weighted_estimates,
         _get_common_genes,
         _get_data_subset,
+        _handle_combat_have_phase,
         _int_eprior,
         _it_sol,
         _prepare_batch_labels,
@@ -861,6 +864,327 @@ class TestCombatFunctions:
         """Test error with invalid params argument."""
         with pytest.raises(ValueError, match="params must be 'get' or 'have'"):
             _combat_custom([], [], "invalid", False, None)
+
+
+class TestComBatchOrder:
+    """ComBat must not depend on the order of the batches or of the datasets.
+
+    Every ComBat step numbers the batches by sorted name, as R does with factor
+    levels. Before this was so, the get step used two different orders. Each
+    batch then got the effect of another batch whenever the names did not sort
+    in the order the samples arrived. By platform, this happened for example with
+    GPL6244 listed before GPL570. By study, it happened with 11 or more datasets,
+    because "10" sorts before "2".
+
+    The older fixtures use names such as "Batch_0", "Batch_1", which already sort
+    in order of appearance, so they could not catch the bug. Most tests below
+    use names that do not.
+    """
+
+    N_GENES = 30
+    CONTROL_SIZES = (6, 9, 12)
+    DISEASE_SIZES = (4, 5, 7)
+    OFFSETS = (0.0, 1.5, -2.0)
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def _matrix(
+        cls, sizes: Sequence[int], offsets: Sequence[float], signal: float, seed: int
+    ) -> pd.DataFrame:
+        """Build a genes x samples frame with one block of columns per batch.
+
+        Each batch has its own offset and spread, so a batch effect is visible.
+        The first three genes carry ``signal``, so disease samples differ from
+        controls.
+        """
+        rng = np.random.default_rng(seed)
+        blocks, columns = [], []
+        for b, (n, offset) in enumerate(zip(sizes, offsets)):
+            block = rng.normal(offset, 1.0 + 0.3 * b, size=(cls.N_GENES, n))
+            block[:3] += signal
+            blocks.append(block)
+            columns += [f"S{seed}_{b}_{k}" for k in range(n)]
+        index = [f"Gene_{i:04d}" for i in range(cls.N_GENES)]
+        return pd.DataFrame(np.hstack(blocks), index=index, columns=columns)
+
+    @staticmethod
+    def _labels(names: Sequence[str], sizes: Sequence[int]) -> np.ndarray:
+        """Repeat each batch name once per sample in that batch."""
+        return np.repeat(np.asarray(names, dtype=str), sizes)
+
+    @classmethod
+    def _get_then_apply(
+        cls,
+        controls: pd.DataFrame,
+        disease: pd.DataFrame,
+        control_labels: np.ndarray,
+        disease_labels: np.ndarray,
+    ) -> Tuple[pd.DataFrame, pd.DataFrame]:
+        """Run the get step on the controls and the apply step on the disease samples."""
+        got = _combat_get_params_no_cov(controls, control_labels)
+        applied = _combat_apply_params_no_cov(disease, disease_labels, got["bayes_params"])
+        return got["bayesdata"], applied
+
+    @staticmethod
+    def _spread_of_batch_means(data: pd.DataFrame, labels: np.ndarray) -> float:
+        """Return max minus min of the per-batch means over all genes and samples."""
+        means = [data.values[:, labels == name].mean() for name in np.unique(labels)]
+        return float(np.max(means) - np.min(means))
+
+    @staticmethod
+    def _gse(
+        n_controls: int, n_disease: int, offset: float, platform: str, prefix: str, seed: int
+    ) -> Dict[str, pd.DataFrame]:
+        """Build one dataset for coconut(), with a known offset on every gene."""
+        rng = np.random.default_rng(seed)
+        n_genes = TestComBatchOrder.N_GENES
+        samples = [f"{prefix}_{k:03d}" for k in range(n_controls + n_disease)]
+        values = rng.normal(offset, 1.0, size=(n_genes, len(samples)))
+        values[:3, n_controls:] += 1.0  # signal in the disease samples
+        genes = pd.DataFrame(
+            values, index=[f"Gene_{i:04d}" for i in range(n_genes)], columns=samples
+        )
+        pheno = pd.DataFrame(
+            {
+                "control_disease": [0] * n_controls + [1] * n_disease,
+                "platform": [platform] * len(samples),
+            },
+            index=samples,
+        )
+        return {"genes": genes, "pheno": pheno}
+
+    @staticmethod
+    def _control_means(result: Dict) -> np.ndarray:
+        """Return the mean of each corrected control block of a coconut() result."""
+        return np.array([gse["genes"].values.mean() for gse in result["controlList"]["GSEs"]])
+
+    # ------------------------------------------------------------------
+    # Low-level: get and apply steps
+    # ------------------------------------------------------------------
+
+    def test_batch_names_do_not_change_the_result(self):
+        """The same grouping under four name sets gives the same corrected values."""
+        controls = self._matrix(self.CONTROL_SIZES, self.OFFSETS, signal=0.0, seed=1)
+        disease = self._matrix(self.DISEASE_SIZES, self.OFFSETS, signal=2.0, seed=2)
+        name_sets = [
+            ("0", "1", "2"),
+            ("GPL570", "GPL6244", "GPL96"),
+            ("GPL6244", "GPL96", "GPL570"),
+            ("GPL96", "GPL570", "GPL6244"),
+        ]
+
+        results = [
+            self._get_then_apply(
+                controls,
+                disease,
+                self._labels(names, self.CONTROL_SIZES),
+                self._labels(names, self.DISEASE_SIZES),
+            )
+            for names in name_sets
+        ]
+
+        ref_controls, ref_disease = results[0]
+        for names, (got_controls, got_disease) in zip(name_sets[1:], results[1:]):
+            assert np.allclose(got_controls.values, ref_controls.values, atol=1e-9), names
+            assert np.allclose(got_disease.values, ref_disease.values, atol=1e-9), names
+
+    def test_batch_effect_is_removed_when_the_first_batch_sorts_last(self):
+        """With GPL6244 listed first, the batch means still line up after correction."""
+        names = ("GPL6244", "GPL96", "GPL570")
+        controls = self._matrix(self.CONTROL_SIZES, self.OFFSETS, signal=0.0, seed=3)
+        labels = self._labels(names, self.CONTROL_SIZES)
+
+        corrected = _combat_get_params_no_cov(controls, labels)["bayesdata"]
+
+        raw_spread = self._spread_of_batch_means(controls, labels)
+        assert raw_spread > 3.0  # the offsets are 0, 1.5 and -2
+        assert self._spread_of_batch_means(corrected, labels) < 0.1 * raw_spread
+
+    def test_eleven_batches_with_unpadded_labels(self):
+        """Labels "0" to "10" give the same result as zero-padded labels.
+
+        "10" sorts before "2". The by-study mode makes exactly these labels.
+        """
+        sizes = tuple(4 + (i % 3) for i in range(11))
+        offsets = tuple(np.linspace(-2.0, 2.0, 11))
+        controls = self._matrix(sizes, offsets, signal=0.0, seed=4)
+        disease = self._matrix(sizes, offsets, signal=1.0, seed=5)
+        plain = [str(i) for i in range(11)]
+        padded = [f"{i:02d}" for i in range(11)]
+
+        plain_controls, plain_disease = self._get_then_apply(
+            controls, disease, self._labels(plain, sizes), self._labels(plain, sizes)
+        )
+        padded_controls, padded_disease = self._get_then_apply(
+            controls, disease, self._labels(padded, sizes), self._labels(padded, sizes)
+        )
+
+        assert np.allclose(plain_controls.values, padded_controls.values, atol=1e-9)
+        assert np.allclose(plain_disease.values, padded_disease.values, atol=1e-9)
+
+    def test_disease_samples_in_a_different_order_than_controls(self):
+        """Each disease sample gets the same correction whatever the sample order."""
+        # Controls arrive as batch B, then batch A.
+        controls = self._matrix((7, 11), (2.0, -1.0), signal=0.0, seed=6)
+        control_labels = self._labels(("B", "A"), (7, 11))
+        bayes_params = _combat_get_params_no_cov(controls, control_labels)["bayes_params"]
+
+        # Disease samples arrive as batch A, then batch B.
+        disease = self._matrix((5, 3), (-1.0, 2.0), signal=1.5, seed=7)
+        disease_labels = self._labels(("A", "B"), (5, 3))
+        a_first = _combat_apply_params_no_cov(disease, disease_labels, bayes_params)
+
+        # The same disease samples, as batch B, then batch A.
+        flipped = np.r_[np.arange(5, 8), np.arange(0, 5)]
+        b_first = _combat_apply_params_no_cov(
+            disease.iloc[:, flipped], disease_labels[flipped], bayes_params
+        )
+
+        b_first = b_first[a_first.columns]
+        assert np.allclose(a_first.values, b_first.values, atol=1e-9)
+
+    # ------------------------------------------------------------------
+    # End to end through coconut()
+    # ------------------------------------------------------------------
+
+    def test_coconut_by_platform_with_gpl6244_listed_first(self):
+        """By platform, the corrected control means of the two datasets agree."""
+        gses = [
+            self._gse(10, 8, offset=3.0, platform="GPL6244", prefix="A", seed=11),
+            self._gse(14, 6, offset=0.0, platform="GPL570", prefix="B", seed=12),
+        ]
+
+        result = coconut(
+            gses, control_0_col="control_disease", by_platform=True, platform_col="platform"
+        )
+
+        assert list(result["controlList"]["get_platforms"]) == ["GPL570", "GPL6244"]
+        means = self._control_means(result)
+        assert abs(means[0] - means[1]) < 0.1 * 3.0
+
+    def test_coconut_by_study_with_eleven_datasets(self):
+        """By study (the default), 11 datasets keep no batch effect after correction."""
+        offsets = np.linspace(-2.0, 2.0, 11)
+        gses = [
+            self._gse(6 + (i % 3), 4, offset=offset, platform="GPL570", prefix=f"D{i}", seed=20 + i)
+            for i, offset in enumerate(offsets)
+        ]
+
+        result = coconut(gses, control_0_col="control_disease")
+
+        raw_means = np.array(
+            [
+                gse["genes"].loc[:, gse["pheno"]["control_disease"] == 0].values.mean()
+                for gse in gses
+            ]
+        )
+        raw_spread = raw_means.max() - raw_means.min()
+        means = self._control_means(result)
+        assert raw_spread > 3.5
+        assert means.max() - means.min() < 0.1 * raw_spread
+
+    # ------------------------------------------------------------------
+    # Guard and error message
+    # ------------------------------------------------------------------
+
+    def test_numbering_guard_accepts_a_matching_design(self):
+        """A design whose columns match the index lists passes the check."""
+        design = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, 1.0]])
+        _check_batch_numbering(design, [np.array([0, 2]), np.array([1, 3])])
+
+    def test_numbering_guard_catches_swapped_batches_of_equal_size(self):
+        """Swapped columns fail the check, even when the batch sizes are equal."""
+        design = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, 1.0]])
+        swapped = [np.array([1, 3]), np.array([0, 2])]
+
+        with pytest.raises(ValueError, match="number the batches differently"):
+            _check_batch_numbering(design, swapped)
+
+    def test_get_step_runs_the_numbering_guard(self):
+        """The get step calls the guard with its design and index lists."""
+        controls = self._matrix(self.CONTROL_SIZES, self.OFFSETS, signal=0.0, seed=8)
+        labels = self._labels(("GPL96", "GPL570", "GPL6244"), self.CONTROL_SIZES)
+
+        with patch(
+            "coconut.coconut._check_batch_numbering",
+            side_effect=ValueError("Internal error: number the batches differently"),
+        ) as guard:
+            with pytest.raises(ValueError, match="number the batches differently"):
+                _combat_get_params_no_cov(controls, labels)
+        guard.assert_called_once()
+
+    def test_have_step_names_the_missing_batch(self):
+        """A platform with controls but no disease samples is named in the error."""
+        disease = self._matrix((4,), (0.0,), signal=0.0, seed=9)
+        gse_list = [{"genes": disease, "pheno": pd.DataFrame(index=disease.columns)}]
+
+        with pytest.raises(ValueError) as excinfo:
+            _handle_combat_have_phase(
+                gse_list,
+                disease,
+                np.array(["GPL570"] * 4),
+                bayes_params={},
+                get_platforms=np.array(["GPL570", "GPL6244"]),
+            )
+
+        message = str(excinfo.value)
+        assert "must have the same batches" in message
+        assert "Only in controls: ['GPL6244']" in message
+        assert "Only in disease samples: []" in message
+
+    def test_have_step_names_the_extra_batch(self):
+        """A platform with disease samples but no controls is named in the error."""
+        disease = self._matrix((2, 2), (0.0, 1.0), signal=0.0, seed=10)
+        gse_list = [{"genes": disease, "pheno": pd.DataFrame(index=disease.columns)}]
+
+        with pytest.raises(ValueError, match=r"Only in disease samples: \['GPL96'\]"):
+            _handle_combat_have_phase(
+                gse_list,
+                disease,
+                np.array(["GPL570", "GPL570", "GPL96", "GPL96"]),
+                bayes_params={},
+                get_platforms=np.array(["GPL570"]),
+            )
+
+    def test_batch_classes_returns_sorted_strings(self):
+        """The helper returns each name once, as a string, in sorted order."""
+        result = _batch_classes(np.array(["2", "10", "1", "2", "10"]))
+        assert list(result) == ["1", "10", "2"]
+        assert result.dtype.kind == "U"
+
+    # ------------------------------------------------------------------
+    # Quantile normalization keeps genes and samples in place
+    # ------------------------------------------------------------------
+
+    def test_quantile_normalization_with_unsorted_names(self):
+        """Values stay with their own gene and sample when names are unsorted.
+
+        The code relies on pandas aligning on assignment, so this pins it.
+        """
+        rng = np.random.default_rng(13)
+        genes = ["Gz", "Ga", "Gm", "Gb", "Gy"]
+        samples = ["s9", "s1", "s5", "s3", "s7", "s2"]
+        labels = np.array(["P2", "P1", "P2", "P1", "P2", "P1"])
+        data = pd.DataFrame(rng.normal(size=(5, 6)), index=genes, columns=samples)
+
+        # Reference: replace each value by the mean of its rank within the platform.
+        expected = data.values.copy()
+        for platform in np.unique(labels):
+            cols = np.flatnonzero(labels == platform)
+            block = data.values[:, cols]
+            rank_means = np.sort(block, axis=0).mean(axis=1)
+            ranks = block.argsort(axis=0).argsort(axis=0)
+            expected[:, cols] = rank_means[ranks]
+
+        result = data.copy()
+        _apply_quantile_normalization(result, labels)
+
+        assert list(result.index) == genes
+        assert list(result.columns) == samples
+        assert np.allclose(result.values, expected, atol=1e-12)
 
 
 class TestIterativeSolver:

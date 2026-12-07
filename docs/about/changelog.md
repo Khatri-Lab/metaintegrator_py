@@ -46,6 +46,22 @@ installed it with that number, so runs made with them record
   and the run is on `main`. A new test, `tests/test_workflows.py`, keeps the
   workflow files within a few safety rules.
 
+### Fixed
+- **COCONUT batch correction no longer depends on the order of the
+  datasets.** ComBat paired each batch with the parameters of another batch
+  when the batch names did not sort in the order the datasets were listed.
+  The batch effect stayed in the data, and a run could return no genes.
+  By platform, this happened for example with `GPL6244` listed before
+  `GPL570`. By study, the default mode, it happened with **11 or more
+  datasets**: the labels are `"0"` to `"10"`, and `"10"` sorts before `"2"`.
+  The batches are now numbered by sorted name in every step, as in R
+  COCONUT, so the result no longer depends on the order of the datasets.
+  Results do not change by study with 10 datasets or fewer, or by platform
+  when the platform names already sort in dataset order. All other runs
+  change, and are now correct. The error for a batch mismatch between the
+  control and disease samples now names the batches that are missing on
+  either side. Register entry REG-004.
+
 ---
 
 ## [1.0.0] - 2026-11-04

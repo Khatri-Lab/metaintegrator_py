@@ -45,6 +45,7 @@ That record also says which exported files each entry touches.
 | [REG-001](#reg-001-an-exact-zero-before-log2) | An exact zero before `log2` | Deliberate deviation | Decided: keep. Gene-level values now agree with R. |
 | [REG-002](#reg-002-rs-rule-for-is-this-data-on-a-log-scale) | R's rule for "is this data on a log scale" | Copied R weakness | Decided: keep parity, warn the user. |
 | [REG-003](#reg-003-the-probe-average-and-missing-values) | The probe average and missing values | Unplanned deviation | **Resolved in 0.12.0: now matches R.** |
+| [REG-004](#reg-004-combat-batch-numbering) | ComBat batch numbering | Unplanned deviation | **Resolved in 1.0.1: now matches R.** |
 
 ---
 
@@ -323,6 +324,111 @@ how many cells in old runs were affected.
 
 ---
 
+## REG-004: ComBat batch numbering
+
+**Kind:** Unplanned deviation, found on 2026-12-02 when a run by platform
+returned no genes. **Resolved in 1.0.1: the library now matches R.**
+
+**What R does.**
+In `R/COCONUT.R`, `.ComBatGetParamsNoCov()` and
+`.ComBatApplyParamsNoCov()` both call `as.factor(batch)` [6].
+The design matrix comes from `model.matrix(~-1 + batch)`, and the list of
+samples per batch comes from `levels(batch)`.
+Both follow the factor levels, which are sorted.
+So in both steps, parameter row `j` belongs to the `j`-th sorted batch.
+By study, R's batch labels are integers, so they sort as numbers.
+
+**What we did before 1.0.1.**
+`_combat_get_params_no_cov()` in `coconut/coconut.py` used two orders.
+The design matrix came from `pd.get_dummies()`, which sorts the names.
+The batch index lists came from `unique()`, which keeps the order of first
+appearance.
+The OLS fit gave its batch rows in sorted order.
+The empirical Bayes step and the final adjustment read them in order of
+first appearance.
+The grand mean mixed the two orders as well.
+`_combat_apply_params_no_cov()` then paired the stored rows with the
+batches in order of first appearance in the disease samples.
+The check between the two steps compared sorted lists, so it could not see
+any of this.
+
+When the names sorted in the order the samples arrived, the two orders
+agreed and the result was right.
+When they did not, each batch got the effect of another batch.
+By platform, this happened for example with `GPL6244` listed before
+`GPL570`.
+By study, the labels are the strings `"0"`, `"1"` and so on.
+With 11 or more datasets, `"10"` sorts before `"2"`, so the default mode
+was affected too.
+
+**What we do now.**
+One helper, `_batch_classes()`, returns the sorted batch names.
+The get step, the apply step, the design matrix and the check between the
+two steps all use it.
+The design matrix is built from those names, not with `pd.get_dummies()`.
+A guard, `_check_batch_numbering()`, checks that each design column flags
+exactly the samples in the matching index list.
+
+String sorting differs from R's numeric sorting of study labels (`"10"`
+before `"2"`).
+That does not matter.
+ComBat estimates each batch on its own, so any fixed order gives the same
+corrected values.
+What matters is that every step uses the same order.
+
+**Why.**
+Not a decision.
+The code was meant to mirror R, and its test data used batch names that
+already sorted in order of appearance.
+After it was found, it was fixed to match R, in line with the policy of
+this page.
+
+**How big (the old difference).**
+On real data, a run by platform on two datasets returned 0 genes with the
+`GPL6244` dataset listed first, and 591 genes with the same two datasets in
+the other order.
+
+On synthetic data with 11 batches and a raw spread of batch means of 4.0,
+the spread after correction was 1.666 with labels `"0"` to `"10"`.
+With zero-padded labels (`"00"` to `"10"`), which sort in order of
+appearance, it was 0.004.
+The tests below use the same kind of synthetic data.
+
+Results did not change when the batch names already sorted in the order of
+the datasets.
+That covers every run by study with 10 datasets or fewer.
+For those inputs, the old and the new code give identical values.
+
+**What it touches.**
+Every COCONUT run by platform whose platform names do not sort in dataset
+order, and every run by study with 11 or more datasets.
+That includes the web app, which allows up to 20 datasets per run.
+Runs finished before this change keep the values they were computed with.
+Re-running one of them can give different values, and a different number
+of genes.
+
+**Pinned by.**
+`tests/coconut/test_coconut.py::TestComBatchOrder`.
+It checks that the batch names do not change the result, that the batch
+effect is removed when the first batch sorts last, that 11 unpadded labels
+give the same result as padded ones, and that the disease samples can
+arrive in a different order than the controls.
+Two tests run `coconut()` end to end, by platform with `GPL6244` first and
+by study with 11 datasets.
+Other tests cover the guard and the error message.
+If one of the first six tests fails, the batch order matters again.
+
+**Reported upstream.** No.
+We would not report it.
+R numbers the batches correctly.
+The difference was ours, and it is fixed.
+
+**Next step.**
+Run the same inputs through R COCONUT and this library, and compare the
+corrected values.
+
+---
+
 ## Adding an entry
 
 1. Copy an entry above and give it the next number.
@@ -342,3 +448,4 @@ how many cells in old runs were affected.
    R MetaIntegrator source, `R/getSampleLevelGeneData.R`.
 4. pandas documentation, `DataFrameGroupBy.mean`. https://pandas.pydata.org/docs/reference/api/pandas.core.groupby.DataFrameGroupBy.mean.html
 5. R documentation, `qqnorm` and `ppoints` (used by the log-scale rule). https://stat.ethz.ch/R-manual/R-devel/library/stats/html/qqnorm.html
+6. R COCONUT source, `R/COCONUT.R`: `.ComBatGetParamsNoCov()` and `.ComBatApplyParamsNoCov()`. https://CRAN.R-project.org/package=COCONUT
