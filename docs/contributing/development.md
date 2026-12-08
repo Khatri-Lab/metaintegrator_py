@@ -59,8 +59,9 @@ source venv/bin/activate  # On Windows: venv\Scripts\activate
 # 5. Install in development mode with all dependencies
 pip install -e ".[dev,test,docs]"
 
-# 6. Install pre-commit hooks
-pre-commit install
+# 6. Check formatting, the same way CI does
+black --check src tests
+isort --check src tests
 
 # 7. Verify installation
 pytest tests/ -v
@@ -102,42 +103,24 @@ pip install pytest pytest-cov pytest-benchmark
 pip install mkdocs mkdocs-material mkdocstrings[python]
 ```
 
-#### Pre-commit Hooks
+#### Formatting Checks
 
-We use pre-commit to ensure code quality:
+This project has no pre-commit hooks.
+CI checks formatting instead.
+
+Before you push, run the same checks:
 
 ```bash
-# Install pre-commit
-pip install pre-commit
-
-# Install hooks
-pre-commit install
-
-# Run manually (optional)
-pre-commit run --all-files
+black src tests
+isort src tests
 ```
 
-Example `.pre-commit-config.yaml`:
-```yaml
-repos:
-  - repo: https://github.com/psf/black
-    rev: 26.1.0
-    hooks:
-      - id: black
-        language_version: python3.10
+The two commands rewrite files.
+Add `--check` to only look.
 
-  - repo: https://github.com/pycqa/isort
-    rev: 9.0.1
-    hooks:
-      - id: isort
-        args: ["--profile", "black"]
-
-  - repo: https://github.com/pycqa/flake8
-    rev: 7.3.0
-    hooks:
-      - id: flake8
-        args: ["--max-line-length=100", "--extend-ignore=E203,W503"]
-```
+The versions of black and isort are pinned in `requirements-dev.txt`.
+A newer release can format code differently.
+See [Continuous Integration](continuous_integration.md) for what CI runs.
 
 ---
 
@@ -540,8 +523,9 @@ flake8 src/ tests/
 # Type checking with mypy
 mypy src/
 
-# All at once (pre-commit)
-pre-commit run --all-files
+# Formatting checks that CI runs, without changing files
+black --check src tests
+isort --check src tests
 ```
 
 ### Type Hints
@@ -626,29 +610,71 @@ We follow **Semantic Versioning** (SemVer):
 
 ### Creating a Release (Maintainers Only)
 
+A release is a pull request, then a tag on the merge commit.
+The package is installed from the repository at a tag. It is not uploaded to PyPI.
+
+The examples below use version 1.0.1.
+
+**1. Prepare a branch.**
+
+The version appears in four places.
+A test, `tests/test_version_consistency.py`, keeps them equal.
+
+| File | What to change |
+|---|---|
+| `pyproject.toml` | `version = "1.0.1"` |
+| `src/metaintegrator/__init__.py` | `__version__ = "1.0.1"` |
+| `CITATION.cff` | `version: 1.0.1` and `date-released` |
+| `docs/about/changelog.md` | Rename `## [Unreleased]` to `## [1.0.1] - YYYY-MM-DD`. Add a new, empty `## [Unreleased]` above it. |
+
+Keep `date-released` in `CITATION.cff` equal to the date in the changelog heading.
+The test checks this.
+
+Then update the examples in `docs/about/citation.md` that name the current version.
+No test covers that page.
+Keep any text that is about an older version.
+
+**2. Run the checks.**
+
 ```bash
-# 1. Update version in pyproject.toml
-vim pyproject.toml  # Change version = "1.2.3"
-
-# 2. Update CHANGELOG.md
-vim CHANGELOG.md
-
-# 3. Commit changes
-git add pyproject.toml CHANGELOG.md
-git commit -m "chore: bump version to 1.2.3"
-
-# 4. Create tag
-git tag -a v1.2.3 -m "Release version 1.2.3"
-
-# 5. Push tag
-git push origin v1.2.3
-
-# 6. Build package
-python -m build
-
-# 7. Upload to PyPI
-twine upload dist/*
+pytest tests/test_version_consistency.py
+pytest -m "not slow"
+black --check src tests
+isort --check src tests
 ```
+
+**3. Open a pull request.**
+
+Merge when the `test` check is green.
+
+**4. Tag the merge commit on `main`.**
+
+```bash
+git switch main
+git pull
+git tag -a v1.0.1 -m "Release 1.0.1"
+git push origin v1.0.1
+
+# Check. This prints v1.0.1.
+git describe --tags --exact-match
+```
+
+**5. Optional: create a GitHub release.**
+
+Create it from the tag.
+Use the changelog section for the version as the text.
+
+**6. Tell projects that use the library.**
+
+A project that installs the library at a tag must move to the new tag.
+Do it after the tag exists, in a pull request of its own in that project.
+
+**7. Update the pinned tool versions, but not as part of a release.**
+
+Once a quarter, bump the pinned versions of black and isort in `requirements-dev.txt`.
+Do the same for `requirements-docs.txt` once its versions are pinned.
+Do it on purpose, in a pull request of its own.
+The pull request also holds any reformatting the new versions need.
 
 ---
 
@@ -695,8 +721,9 @@ git add .
 git commit -m "feat: add new feature"
 git push origin feat/my-feature
 
-# Quality checks
-pre-commit run --all-files
+# Quality checks (the first two are what CI runs)
+black --check src tests
+isort --check src tests
 pytest --cov=src
 flake8 src/
 mypy src/

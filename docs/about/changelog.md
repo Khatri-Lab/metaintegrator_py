@@ -36,6 +36,13 @@ installed it with that number, so runs made with them record
 
 ## [Unreleased]
 
+---
+
+## [1.0.1] - 2026-12-08
+
+Patch release. It fixes the COCONUT batch numbering and adds continuous
+integration, security and contributing documents.
+
 ### Added
 - **A parity test for COCONUT batch correction against R COCONUT.**
   `tests/parity/test_coconut_parity.py` runs seven small synthetic cases,
@@ -44,10 +51,26 @@ installed it with that number, so runs made with them record
   studies, platforms out of sorted order, `GPL96` with `GPL570`, a dataset
   without controls, and tied values. `make_coconut_golden.R` writes R's
   results. It uses the installed COCONUT package or a source file named by
-  `COCONUT_R`. No R COCONUT code is copied into this repository. Until R's
-  results are committed, the test is skipped. The tied-values case is a
-  strict expected failure: quantile normalization handles ties differently
-  from `limma`. Register entry REG-005.
+  `COCONUT_R`. No R COCONUT code is copied into this repository. R's
+  results are committed in `tests/parity/data/coconut/expected/`, so the
+  test runs without R. If that folder is missing, the test is skipped and
+  says how to create it. The tied-values case is a strict expected failure:
+  quantile normalization handles ties differently from `limma`. Register
+  entry REG-005.
+- **CI for formatting and fast tests.** A new workflow, `CI`, runs
+  `black --check`, `isort --check` and the fast tests
+  (`pytest -m "not slow"`) on every push to `main` and on every pull
+  request. The job is named `test`. The versions of `black` and `isort`
+  are now pinned in `requirements-dev.txt`, so a new release of either
+  tool cannot turn a green run red. Dependabot proposes updates for the
+  GitHub Actions once a month. The new page "Continuous Integration" in
+  the contributing guide says what runs and what to run before you push.
+- **`SECURITY.md` and `CONTRIBUTING.md`.** `SECURITY.md` says how to
+  report a security problem. `CONTRIBUTING.md` is the short version of the
+  contributing guide.
+- **A repository hygiene test.** `tests/test_repository_hygiene.py` fails
+  when a committed code or doc file contains a plan ID, a session folder
+  or a personal path.
 
 ### Changed
 - **The documentation workflow no longer fails after every push.** It tried to
@@ -58,6 +81,11 @@ installed it with that number, so runs made with them record
   merge. It deploys only when the repository variable `DEPLOY_DOCS` is `true`
   and the run is on `main`. A new test, `tests/test_workflows.py`, keeps the
   workflow files within a few safety rules.
+- **A LINCS test no longer uses the network.**
+  `test_lincs_bait_corr_success` read the LINCS annotations through the
+  data manager, which downloaded the archive. The test took about 50
+  seconds and failed when the service was down. It now stubs that read.
+  No library code changed.
 
 ### Fixed
 - **COCONUT batch correction no longer depends on the order of the
@@ -367,6 +395,7 @@ MetaIntegrator-py v0.10.0 (formerly v1.0.0) represents a complete Python port of
 
 | Version | Date | Key Features                        |
 |---------|------|-------------------------------------|
+| 1.0.1 | 2026-12-08 | COCONUT batch numbering fix, R parity test for COCONUT, CI |
 | 1.0.0 | 2026-11-04 | On-prem release: R-parity signature scoring, R-parity LOO filter, GEO over HTTPS |
 | 0.11.0 | 2026-06-10 | R end-to-end parity (formerly 1.1.0) |
 | 0.10.0 | 2026-04-22 | Internal feature completion testing (formerly 1.0.0) |
