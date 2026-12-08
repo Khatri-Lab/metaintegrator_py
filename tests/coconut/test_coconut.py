@@ -99,6 +99,7 @@ try:
         GeneExpressionData,
         _apply_quantile_normalization,
         _batch_classes,
+        _calculate_convergence,
         _check_batch_numbering,
         _combat_apply_params_no_cov,
         _combat_custom,
@@ -1263,6 +1264,54 @@ class TestIterativeSolver:
                 g_new, d_new = _it_sol(
                     sdat, g_hat, d_hat, 0.0, 1.0, 1.0, 1.0, convergence_threshold=1e-10
                 )
+
+
+class TestSolverStoppingRuleMatchesR:
+    """The solver stops by R's rule, which divides by the signed old value.
+
+    R's ``.sva.it.sol()`` computes
+    ``max(abs(g.new - g.old) / g.old, abs(d.new - d.old) / d.old)``.
+    A gene with a negative gamma gives a negative ratio, so it never keeps
+    the solver going. Dividing by ``abs(g_old)`` instead made the solver
+    stop at a different iteration than R on some inputs (REG-006).
+    """
+
+    @staticmethod
+    def _change(g_old, g_new, d_old=(1.0, 1.0), d_new=(1.0, 1.0)) -> float:
+        return _calculate_convergence(
+            np.array(g_old, dtype=float),
+            np.array(g_new, dtype=float),
+            np.array(d_old, dtype=float),
+            np.array(d_new, dtype=float),
+            1e-4,
+        )
+
+    def test_a_large_change_of_a_negative_gamma_does_not_count(self):
+        change = self._change(g_old=[-1.0, 2.0], g_new=[-1.5, 2.0001])
+
+        assert change == pytest.approx(0.0001 / 2.0)
+
+    def test_a_positive_gamma_counts_by_its_relative_change(self):
+        change = self._change(g_old=[2.0, 4.0], g_new=[2.2, 4.0])
+
+        assert change == pytest.approx(0.1)
+
+    def test_negative_gammas_and_unchanged_deltas_stop_the_solver(self):
+        change = self._change(g_old=[-1.0, -2.0], g_new=[-1.5, -2.5])
+
+        assert change <= 0  # R stops here, whatever the threshold
+
+    def test_delta_counts_by_its_relative_change(self):
+        change = self._change(
+            g_old=[2.0, 4.0], g_new=[2.0, 4.0], d_old=[1.0, 2.0], d_new=[1.5, 2.0]
+        )
+
+        assert change == pytest.approx(0.5)
+
+    def test_a_zero_gamma_counts_by_its_absolute_change(self):
+        change = self._change(g_old=[0.0, 4.0], g_new=[0.3, 4.0])
+
+        assert change == pytest.approx(0.3)
 
 
 class TestNonParametricPrior:

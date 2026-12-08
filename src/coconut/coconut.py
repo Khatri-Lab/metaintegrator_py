@@ -1767,8 +1767,8 @@ def _it_sol(
                 PARAMETRIC_BAYES_MIN_VARIANCE,
             )
 
-        # _calculate_convergence returns the maximum relative change among all gamma and delta components that is
-        # used as the stopping criterion.
+        # _calculate_convergence returns the largest relative change among all gamma and delta components,
+        # with R's signed denominator. It is the stopping criterion.
         change = _calculate_convergence(
             gamma_old, gamma_new, delta_old, delta_new, convergence_threshold
         )
@@ -1836,8 +1836,21 @@ def _calculate_convergence(
     Compute a single scalar convergence metric for the iterative PEB solver.
 
     The parametric Empirical Bayes solver iteratively updates the batch‑effect parameters gamma and delta. At each
-    iteration we need to decide whether the updates have become sufficiently small.This helper returns the
-    maximum relative change observed across all genes for both gamma and delta.
+    iteration we need to decide whether the updates have become sufficiently small. This helper returns the
+    largest relative change across all genes for both gamma and delta.
+
+    The rule is R's, from ``.sva.it.sol()`` in R COCONUT (a copy of ``sva:::it.sol``)::
+
+        max(abs(g.new - g.old) / g.old, abs(d.new - d.old) / d.old)
+
+    The size of the change is divided by the old value with its sign.
+    So a gene whose gamma is negative gives a negative ratio,
+    and it never keeps the solver going.
+    Dividing by ``abs(g_old)`` would look more natural,
+    but the solver could then stop at a different iteration than R,
+    and the results would differ from R by up to about 1e-5.
+    See REG-006 in ``docs/comparison/r_parity_register.md``.
+    Delta is a variance and always positive, so its sign does not matter.
 
     Args:
         g_old : ndarray, shape (n_genes,)
@@ -1854,21 +1867,18 @@ def _calculate_convergence(
 
     Returns
         float
-            The largest relative change observed among all genes for either gamma or delta. If the computed value
+            The largest signed relative change among all genes for either gamma or delta. If the computed value
             is not finite, threshold is returned instead.
 
     """
     with np.errstate(divide="ignore", invalid="ignore"):
-        # Relative changes are calculated element‑wise
+        # Relative changes are calculated element‑wise.
+        # The denominator keeps its sign, as in R (see the docstring).
         g_diff = np.abs(g_new - g_old)
         d_diff = np.abs(d_new - d_old)
 
-        g_rel_change = np.where(
-            np.abs(g_old) > PARAMETRIC_BAYES_EPSILON, g_diff / np.abs(g_old), g_diff
-        )
-        d_rel_change = np.where(
-            np.abs(d_old) > PARAMETRIC_BAYES_EPSILON, d_diff / np.abs(d_old), d_diff
-        )
+        g_rel_change = np.where(np.abs(g_old) > PARAMETRIC_BAYES_EPSILON, g_diff / g_old, g_diff)
+        d_rel_change = np.where(np.abs(d_old) > PARAMETRIC_BAYES_EPSILON, d_diff / d_old, d_diff)
 
         total_change = max(np.max(g_rel_change), np.max(d_rel_change))
     return total_change if np.isfinite(total_change) else threshold

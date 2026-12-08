@@ -36,6 +36,19 @@ installed it with that number, so runs made with them record
 
 ## [Unreleased]
 
+### Added
+- **A parity test for COCONUT batch correction against R COCONUT.**
+  `tests/parity/test_coconut_parity.py` runs seven small synthetic cases,
+  by study and by platform, and compares the corrected controls, the
+  corrected disease samples and `gamma_star` with R. The cases cover 11
+  studies, platforms out of sorted order, `GPL96` with `GPL570`, a dataset
+  without controls, and tied values. `make_coconut_golden.R` writes R's
+  results. It uses the installed COCONUT package or a source file named by
+  `COCONUT_R`. No R COCONUT code is copied into this repository. Until R's
+  results are committed, the test is skipped. The tied-values case is a
+  strict expected failure: quantile normalization handles ties differently
+  from `limma`. Register entry REG-005.
+
 ### Changed
 - **The documentation workflow no longer fails after every push.** It tried to
   deploy to GitHub Pages on each change to `docs/` and failed where Pages is
@@ -61,6 +74,13 @@ installed it with that number, so runs made with them record
   change, and are now correct. The error for a batch mismatch between the
   control and disease samples now names the batches that are missing on
   either side. Register entry REG-004.
+- **The COCONUT solver now stops by R's rule.** R's `.sva.it.sol()` divides
+  the change of gamma by the old gamma with its sign, so a gene with a
+  negative gamma never keeps the solver going. The library divided by the
+  absolute value, and on some inputs ran more iterations than R. When that
+  happened, corrected values and `gamma_star` differed from R by about 1e-5.
+  Runs with the parametric prior (the default) can change by that much.
+  Register entry REG-006.
 
 ---
 

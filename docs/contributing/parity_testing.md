@@ -126,6 +126,61 @@ Python changes never need a new export.
 
 ---
 
+## COCONUT Batch Correction
+
+COCONUT has its own parity test, `tests/parity/test_coconut_parity.py`.
+It does not use golden sets.
+It uses seven small synthetic cases instead.
+
+```text
+make_inputs.py  -->  inputs/<case>/   -->  R COCONUT   -->  expected/<case>/
+(fixed seed)                          -->  coconut()   -->  compare with expected/
+```
+
+Each case has 2 to 11 datasets of 100 genes and 6 to 14 samples.
+The datasets have known batch offsets and a disease signal on 10 genes.
+
+| Case | Batches | What it covers |
+|------|---------|----------------|
+| `study_3` | 3 studies | The basic case |
+| `study_11` | 11 studies | Batch labels that sort differently as text (`"10"` before `"2"`) |
+| `platform_sorted` | GPL570, GPL6244 | Platforms already in sorted order |
+| `platform_unsorted` | GPL6244, GPL570, GPL570 | Platforms out of order, and co-quantile normalization of two datasets |
+| `platform_string_order` | GPL96, GPL570 | `"GPL570"` sorts before `"GPL96"` |
+| `platform_rescue` | GPL6244, GPL570, GPL570 | A dataset without controls borrows those of its platform |
+| `platform_ties` | GPL570, GPL570, GPL6244 | Tied values. A known difference, see below. |
+
+For every case, the test compares the corrected controls, the corrected
+disease samples and `gamma_star` with R.
+Values are lined up by gene, sample and batch name first.
+Numbers must agree within `rtol = 1e-8` and `atol = 1e-10`.
+
+`platform_ties` is a strict expected failure.
+Quantile normalization handles tied values differently here and in
+`limma`. See REG-005 in the
+[R Parity Register](../comparison/r_parity_register.md).
+
+### Creating R's results
+
+R's results are made once, on a machine with R, and committed.
+The script needs R 4.1 or newer, `limma` and COCONUT.
+It uses the COCONUT package when it is installed (`install.packages("COCONUT")`).
+Otherwise it sources the file named by the `COCONUT_R` environment variable.
+No R COCONUT code is kept in this repository.
+
+```bash
+python tests/parity/data/coconut/make_inputs.py      # only if the cases change
+Rscript tests/parity/r_scripts/make_coconut_golden.R
+pytest -m parity tests/parity/test_coconut_parity.py
+```
+
+Until `expected/` exists, the COCONUT parity tests are skipped.
+The skip message gives the command above.
+If R COCONUT stops on a case, the script names the case, leaves it out
+and exits with status 1.
+
+---
+
 ## Known Gaps
 
 No unexplained gaps are known today.
@@ -155,7 +210,8 @@ It now follows R: a gene must pass the full filter in every leave-one-out run.
 
 - **Data loading and annotation.** GEO downloads and probe-to-gene mapping happen before the golden inputs. The SLE notebooks still cover them end to end.
 - **Scores, ROC and PRC.** An R `metaObject` does not store per-sample scores. These need their own golden files.
-- **COCONUT, immunoStates and LINCS.** Not included yet.
+- **immunoStates and LINCS.** Not included yet.
+- **COCONUT options other than the defaults.** The COCONUT cases use `par_prior=True` and no `disease_col`.
 
 ---
 
@@ -168,3 +224,6 @@ It now follows R: a gene must pass the full filter in every leave-one-out run.
 | `tests/parity/conftest.py` | Pytest fixtures. |
 | `tests/parity/test_meta_analysis_parity.py` | The parity tests and the R filter ports. |
 | `tests/parity/test_r_golden_loader.py` | Unit tests for the loader and the comparison helper. |
+| `tests/parity/test_coconut_parity.py` | The COCONUT parity tests. |
+| `tests/parity/data/coconut/make_inputs.py` | Writes the COCONUT input cases. |
+| `tests/parity/r_scripts/make_coconut_golden.R` | Runs R COCONUT on the cases and writes R's results. |
