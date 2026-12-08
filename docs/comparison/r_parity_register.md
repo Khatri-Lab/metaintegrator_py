@@ -46,6 +46,8 @@ That record also says which exported files each entry touches.
 | [REG-002](#reg-002-rs-rule-for-is-this-data-on-a-log-scale) | R's rule for "is this data on a log scale" | Copied R weakness | Decided: keep parity, warn the user. |
 | [REG-003](#reg-003-the-probe-average-and-missing-values) | The probe average and missing values | Unplanned deviation | **Resolved in 0.12.0: now matches R.** |
 | [REG-004](#reg-004-combat-batch-numbering) | ComBat batch numbering | Unplanned deviation | **Resolved in 1.0.1: now matches R.** |
+| [REG-005](#reg-005-quantile-normalization-and-ties) | Quantile normalization and ties | Unplanned deviation | Open: decide with the quantile normalization design question. |
+| [REG-006](#reg-006-when-the-combat-solver-stops) | When the ComBat solver stops | Unplanned deviation | **Resolved in 1.0.1: now matches R.** |
 
 ---
 
@@ -418,14 +420,153 @@ by study with 11 datasets.
 Other tests cover the guard and the error message.
 If one of the first six tests fails, the batch order matters again.
 
+`tests/parity/test_coconut_parity.py` compares the corrected values and
+`gamma_star` with R COCONUT itself.
+Its cases include 11 studies, platforms out of order, `GPL96` with
+`GPL570`, and a dataset without controls.
+
 **Reported upstream.** No.
 We would not report it.
 R numbers the batches correctly.
 The difference was ours, and it is fixed.
 
 **Next step.**
-Run the same inputs through R COCONUT and this library, and compare the
-corrected values.
+Commit R's results for `tests/parity/test_coconut_parity.py`, so the
+comparison with R COCONUT runs on every test run.
+
+---
+
+## REG-005: Quantile normalization and ties
+
+**Kind:** Unplanned deviation, found while preparing the COCONUT parity
+test.
+
+**What R does.**
+With `byPlatform = TRUE`, R COCONUT's `.CombatCustom()` quantile
+normalizes the datasets of each platform together with
+`limma::normalizeQuantiles()` [7].
+Its default is `ties = TRUE`.
+Tied values in a sample share one rank, and get the same normalized
+value.
+For two tied values, that value is the average of the two quantiles
+they cover.
+
+**What we do.**
+`_apply_quantile_normalization()` in `coconut/coconut.py` ranks with
+`rank(method="first")`.
+Tied values get distinct ranks in order of appearance, so they get
+different normalized values.
+
+**Why.**
+Not a decision.
+The port did not copy limma's tie rule, and nobody had compared the two
+on tied data.
+Whether to match limma is part of the quantile normalization design
+question, which is still open.
+
+**How big.**
+Not measured on real series yet.
+Only runs by platform are affected, because only they use quantile
+normalization.
+Within those, only samples with tied values change.
+Ties are rare in log-scale values with many decimals.
+They are common when values are stored with few decimals, or when many
+values sit at the same floor.
+On the synthetic case `platform_ties` (values rounded to one decimal),
+the corrected values are outside the parity tolerance.
+
+**Pinned by.**
+`tests/parity/test_coconut_parity.py`, case `platform_ties`.
+Its three tests are strict expected failures.
+If the tie handling ever matches limma, they pass, and `strict=True`
+turns that into a failure, so the mark gets removed.
+
+**Reported upstream.** No.
+We would not report it.
+limma's rule is documented and intended.
+The difference is ours.
+
+**Next step.**
+Decide with the quantile normalization design question.
+To match R, rank ties with their average rank and interpolate between
+quantiles, as `limma::normalizeQuantiles(ties = TRUE)` does.
+Then measure the effect on two or three real series by platform.
+
+---
+
+## REG-006: When the ComBat solver stops
+
+**Kind:** Unplanned deviation, found on 2026-12-07 while writing the
+COCONUT parity test. **Resolved in 1.0.1: the library now matches R.**
+
+**What R does.**
+In `R/COCONUT.R`, `.sva.it.sol()` updates gamma and delta until
+
+```r
+change <- max(abs(g.new - g.old) / g.old, abs(d.new - d.old) / d.old)
+```
+
+is at or below `itConv` (1e-4 by default) [6].
+R COCONUT marks the function as taken from `sva:::it.sol`.
+The change is divided by the old value **with its sign**.
+A gene with a negative gamma gives a negative ratio, so it never keeps
+the solver going.
+
+**What we did before 1.0.1.**
+`_calculate_convergence()` in `coconut/coconut.py` divided by
+`abs(g_old)`.
+Genes with a negative gamma then counted like the others.
+On some inputs the solver ran more iterations than R, and the shrunken
+estimates (`gamma_star`, `delta_star`) and the corrected values were a
+little different.
+
+**What we do now.**
+`_calculate_convergence()` divides by the signed old value, as R does.
+The guard for an old value at zero stays.
+R would divide by zero there.
+
+**Why.**
+Parity, the first step of the policy.
+R's rule is odd: genes with a negative gamma can stop less converged
+than the others.
+We copy it so that a user who compares results with R sees the same
+numbers.
+
+**How big (the old difference).**
+The solver stops at the same iteration in most cases, and then the
+results agree to about 1e-14.
+When it stops at a different iteration, they differ by about the size
+of the last step.
+In a numpy model of R's solver, the case `study_11` of the parity test
+differed by up to 2e-5 in the corrected values and in `gamma_star`.
+The other six cases agreed to about 1e-14.
+These numbers come from the model, not from R.
+The parity test checks the same thing against R once R's results are
+committed.
+
+**What it touches.**
+Every COCONUT run with the parametric prior (`par_prior=True`, the
+default).
+Values change only when the iteration count changes, and then by about
+1e-5.
+The non-parametric prior uses another solver and does not change.
+
+**Pinned by.**
+
+* `tests/coconut/test_coconut.py::TestSolverStoppingRuleMatchesR`:
+  a large change of a negative gamma does not count, a positive one
+  counts by its relative change, and a zero gamma counts by its absolute
+  change.
+* `tests/parity/test_coconut_parity.py`, case `study_11`.
+
+**Reported upstream.** No.
+We would report it as a suggestion, not a bug.
+The email would show a gene with a negative gamma that is still moving
+when the solver stops, and suggest dividing by `abs(g.old)`.
+The same rule is in `sva`, so that is where a change would start.
+
+**Next step.**
+Confirm the case `study_11` against R once R's results are committed.
 
 ---
 
@@ -448,4 +589,5 @@ corrected values.
    R MetaIntegrator source, `R/getSampleLevelGeneData.R`.
 4. pandas documentation, `DataFrameGroupBy.mean`. https://pandas.pydata.org/docs/reference/api/pandas.core.groupby.DataFrameGroupBy.mean.html
 5. R documentation, `qqnorm` and `ppoints` (used by the log-scale rule). https://stat.ethz.ch/R-manual/R-devel/library/stats/html/qqnorm.html
-6. R COCONUT source, `R/COCONUT.R`: `.ComBatGetParamsNoCov()` and `.ComBatApplyParamsNoCov()`. https://CRAN.R-project.org/package=COCONUT
+6. R COCONUT source, `R/COCONUT.R`: `.ComBatGetParamsNoCov()`, `.ComBatApplyParamsNoCov()`, `.CombatCustom()` and `.sva.it.sol()`. https://CRAN.R-project.org/package=COCONUT
+7. limma documentation, `normalizeQuantiles` (the `ties` argument). https://bioconductor.org/packages/limma/
