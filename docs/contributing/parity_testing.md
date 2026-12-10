@@ -148,17 +148,17 @@ The datasets have known batch offsets and a disease signal on 10 genes.
 | `platform_unsorted` | GPL6244, GPL570, GPL570 | Platforms out of order, and co-quantile normalization of two datasets |
 | `platform_string_order` | GPL96, GPL570 | `"GPL570"` sorts before `"GPL96"` |
 | `platform_rescue` | GPL6244, GPL570, GPL570 | A dataset without controls borrows those of its platform |
-| `platform_ties` | GPL570, GPL570, GPL6244 | Tied values. A known difference, see below. |
+| `platform_ties` | GPL570, GPL570, GPL6244 | Tied values, quantile normalized like `limma` (REG-005) |
 
 For every case, the test compares the corrected controls, the corrected
 disease samples and `gamma_star` with R.
 Values are lined up by gene, sample and batch name first.
 Numbers must agree within `rtol = 1e-8` and `atol = 1e-10`.
 
-`platform_ties` is a strict expected failure.
-Quantile normalization handles tied values differently here and in
-`limma`. See REG-005 in the
-[R Parity Register](../comparison/r_parity_register.md).
+`platform_ties` has tied values. Quantile normalization treats them like
+`limma::normalizeQuantiles(ties = TRUE)`, so the case matches R like the
+others. It was a strict expected failure until REG-005 was closed. See
+the [R Parity Register](../comparison/r_parity_register.md).
 
 ### Creating R's results
 
@@ -188,7 +188,7 @@ No unexplained gaps are known today.
 Differences that we know about are listed in the
 [R Parity Register](../comparison/r_parity_register.md).
 Each entry names the test that pins it.
-Some are kept on purpose, and one is waiting for a decision.
+Some are kept on purpose. The others are resolved.
 
 Behaviors of R itself that may surprise users are collected, with evidence
 flags, in

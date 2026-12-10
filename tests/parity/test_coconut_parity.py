@@ -20,11 +20,14 @@ By study, R numbers the batches ``1``, ``2`` and so on. This library
 names them ``"0"``, ``"1"`` and so on. Python batch ``str(i)`` is R
 batch ``i + 1``. By platform, both use the platform id.
 
-One case is a known difference. ``platform_ties`` has tied values.
-Quantile normalization ranks ties in order of appearance here, and
-``limma::normalizeQuantiles`` averages them. The case is a strict
-expected failure, so it starts to fail the day the two agree. See
-REG-005 in ``docs/comparison/r_parity_register.md``.
+``platform_ties`` has tied values. Quantile normalization treats ties like
+``limma::normalizeQuantiles(ties = TRUE)``, so the case matches R like the
+others. It was a strict expected failure until REG-005 was closed. See
+``docs/comparison/r_parity_register.md``.
+
+A future known difference goes into ``KNOWN_DIFFERENCES``, with the reason.
+Such a case is a strict expected failure, so it starts to fail the day the
+two agree.
 """
 
 from __future__ import annotations
@@ -67,14 +70,8 @@ pytestmark = [
 
 CASES = sorted(p.name for p in INPUT_DIR.iterdir() if p.is_dir())
 
-#: Cases that are known to differ from R, with the reason.
-KNOWN_DIFFERENCES = {
-    "platform_ties": (
-        "REG-005: quantile normalization ranks tied values in order of appearance "
-        "(rank method 'first'). limma::normalizeQuantiles averages them. "
-        "Remove this mark when the tie handling matches R."
-    ),
-}
+#: Cases that are known to differ from R, with the reason. Empty today.
+KNOWN_DIFFERENCES: Dict[str, str] = {}
 
 
 def _case_params() -> List[Any]:
