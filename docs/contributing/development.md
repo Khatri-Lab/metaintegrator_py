@@ -613,7 +613,7 @@ We follow **Semantic Versioning** (SemVer):
 A release is a pull request, then a tag on the merge commit.
 The package is installed from the repository at a tag. It is not uploaded to PyPI.
 
-The examples below use version 1.0.1.
+The examples below use version 1.0.2.
 
 **1. Prepare a branch.**
 
@@ -622,17 +622,17 @@ A test, `tests/test_version_consistency.py`, keeps them equal.
 
 | File | What to change |
 |---|---|
-| `pyproject.toml` | `version = "1.0.1"` |
-| `src/metaintegrator/__init__.py` | `__version__ = "1.0.1"` |
-| `CITATION.cff` | `version: 1.0.1` and `date-released` |
-| `docs/about/changelog.md` | Rename `## [Unreleased]` to `## [1.0.1] - YYYY-MM-DD`. Add a new, empty `## [Unreleased]` above it. |
+| `pyproject.toml` | `version = "1.0.2"` |
+| `src/metaintegrator/__init__.py` | `__version__ = "1.0.2"` |
+| `CITATION.cff` | `version: 1.0.2` and `date-released` |
+| `docs/about/changelog.md` | Rename `## [Unreleased]` to `## [1.0.2] - YYYY-MM-DD`. Add a new, empty `## [Unreleased]` above it. |
 
 Keep `date-released` in `CITATION.cff` equal to the date in the changelog heading.
 The test checks this.
 
 Then update the examples in `docs/about/citation.md` that name the current version.
-No test covers that page.
-Keep any text that is about an older version.
+Also update the `date-released` line in its `CITATION.cff` example.
+A test checks both.
 
 **2. Run the checks.**
 
@@ -652,10 +652,10 @@ Merge when the `test` check is green.
 ```bash
 git switch main
 git pull
-git tag -a v1.0.1 -m "Release 1.0.1"
-git push origin v1.0.1
+git tag -a v1.0.2 -m "Release 1.0.2"
+git push origin v1.0.2
 
-# Check. This prints v1.0.1.
+# Check. This prints v1.0.2.
 git describe --tags --exact-match
 ```
 
