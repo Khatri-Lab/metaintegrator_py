@@ -875,16 +875,88 @@ def _extract_platform_value(gse_data: GeneExpressionData, platform_col: str) -> 
     return str(gse_data["pheno"][cols[0]].iloc[0])
 
 
+def _quantile_normalize_block(block: NDArray[np.float64]) -> NDArray[np.float64]:
+    """
+    Quantile-normalize one block of samples, with ties treated like limma.
+
+    The rule follows ``limma::normalizeQuantiles(ties = TRUE)`` for a matrix
+    without missing values. Let n be the number of genes.
+
+    1. The reference distribution is the mean of every sorted column, row by
+       row. It has n values.
+    2. Each column is ranked with ties given their average rank (1-based).
+    3. The new value is the reference distribution, linearly interpolated at
+       position ``rank - 1`` (0-based).
+
+    Without ties, every average rank is a whole number. The interpolation then
+    lands exactly on one reference value, so the result is the classical
+    quantile normalization. With ties, tied values share one new value. A tie
+    group of odd size lands on one reference value. A group of even size lands
+    between two. This is not the same as averaging the reference values over
+    the group, which differs when the group size is odd.
+
+    Args:
+        block: Matrix of shape (n_genes, n_samples) with no ``NaN``.
+
+    Returns:
+        A new float matrix of the same shape.
+    """
+    n_genes = block.shape[0]
+    if n_genes == 0:
+        return block.copy()
+    reference = np.sort(block, axis=0).mean(axis=1)
+    ranks = stats.rankdata(block, axis=0, method="average")
+    values = np.interp((ranks - 1.0).ravel(), np.arange(n_genes), reference)
+    return values.reshape(block.shape)
+
+
+def _quantile_normalize_block_with_missing(block: NDArray[np.float64]) -> NDArray[np.float64]:
+    """
+    Quantile-normalize a block that contains ``NaN``, ranking ties by position.
+
+    This is the earlier rule, kept for blocks with missing values only. It
+    ranks each sample with ``method="first"``, so tied values get distinct
+    ranks in order of appearance. The mean of each rank is taken over the
+    values that are present. ``NaN`` cells stay ``NaN``. limma has its own rule
+    for missing values. It is not implemented here, so results for such blocks
+    can differ from R.
+
+    Args:
+        block: Matrix of shape (n_genes, n_samples) with at least one ``NaN``.
+
+    Returns:
+        A new float matrix of the same shape.
+    """
+    present = ~np.isnan(block)
+    ranks = np.full(block.shape, -1, dtype=int)
+    for j in range(block.shape[1]):
+        column = present[:, j]
+        ranks[column, j] = stats.rankdata(block[column, j], method="ordinal").astype(int)
+    flat_ranks = ranks[present]
+    sums = np.bincount(flat_ranks, weights=block[present])
+    counts = np.bincount(flat_ranks)
+    rank_means = sums / np.maximum(counts, 1)
+    result = np.full(block.shape, np.nan)
+    result[present] = rank_means[flat_ranks]
+    return result
+
+
 def _apply_quantile_normalization(
     combined_data: pd.DataFrame, batch_labels: NDArray[np.str_]
 ) -> None:
     """
     Perform quantile normalization within each identified platform batch.
 
-    Quantile normalization forces the distribution of expression values to  be identical across all samples in the
-    same batch. This implementation follows the classical approach: the values are ranked per sample, the mean of
-    each rank is computed across the batch, and every value is replaced by the mean of its rank. The operation is
-    performed in place on combined_data.
+    Quantile normalization forces the distribution of expression values to be identical across all samples in the
+    same batch. The values are ranked per sample, the mean of each rank is computed across the batch, and every
+    value is replaced by the mean of its rank. The operation is performed in place on combined_data.
+
+    Tied values in one sample share one new value. The rule follows
+    ``limma::normalizeQuantiles(ties = TRUE)``, which R COCONUT uses. See
+    ``_quantile_normalize_block`` for the details.
+
+    A batch with missing values (``NaN``) keeps the earlier rule, which ranks ties by
+    position (``method="first"``). Results for such a batch can differ from R.
 
     Args:
         combined_data : pandas.DataFrame
@@ -902,18 +974,12 @@ def _apply_quantile_normalization(
     for plat in unique_platforms:
         idx = batch_labels == plat
         plat_data = combined_data.iloc[:, idx]
+        block = plat_data.to_numpy(dtype=float)
 
-        # Calculate rank means across samples in the batch.
-        # Ranking uses method="first", so tied values get distinct ranks in order of appearance.
-        # They do not share a rank. R's limma::normalizeQuantiles averages ties instead,
-        # so results can differ from R when a sample has tied values.
-        rank_mean = (
-            plat_data.stack().groupby(plat_data.rank(method="first").stack().astype(int)).mean()
-        )
-
-        # Map original ranks to the calculated means
-        qnormed = plat_data.rank(method="first").stack().astype(int).map(rank_mean).unstack()
-        combined_data.iloc[:, idx] = qnormed
+        if np.isnan(block).any():
+            combined_data.iloc[:, idx] = _quantile_normalize_block_with_missing(block)
+        else:
+            combined_data.iloc[:, idx] = _quantile_normalize_block(block)
 
 
 def _split_combat_data(

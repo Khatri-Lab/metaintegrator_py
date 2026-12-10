@@ -36,6 +36,45 @@ installed it with that number, so runs made with them record
 
 ## [Unreleased]
 
+### Added
+- **A `quantile-ties` command in the register measurement tool.**
+  `python tests/parity/measurements/measure_register_effects.py quantile-ties`
+  compares the old and the new way to rank tied values in COCONUT's
+  quantile normalization. It reports, for each platform, the share of tied
+  values and the largest absolute and relative difference, and it flags a
+  difference above `--threshold` (default 1e-8). Without arguments it runs
+  synthetic data. With `--series NAME=PLATFORM=FILE` it reads your own
+  gene-level values. Register entry REG-005.
+- **An `export-gene-level` command in the same tool.**
+  `python tests/parity/measurements/measure_register_effects.py export-gene-level --config FILE --output-dir DIR`
+  runs the first stages of the pipeline (download, build, label), and writes
+  the gene-level values that go into COCONUT as one control CSV and one
+  disease CSV for each dataset, on the genes that every dataset has. It
+  prints the two `quantile-ties` commands to run on them. Register entry
+  REG-005.
+
+### Fixed
+- **COCONUT quantile normalization by platform now treats tied values like
+  R.** Tied values in one sample now share one value, as in
+  `limma::normalizeQuantiles(ties = TRUE)`. Before, ties were ranked in
+  order of appearance, so tied values got different values. This affects
+  runs **by platform** whose samples have tied values, for example values
+  stored with few decimals. The corrected values and `gamma_star` of those
+  runs change. On the synthetic parity case `platform_ties` (values rounded
+  to one decimal), the largest difference to R was 0.37, and it is now
+  about 1e-14. On three real series, one on each platform, the change was
+  small for ordinary rounding ties (largest relative difference 2.5e-3 or
+  less, on GPL6244 and GPL6884). It was large for a GPL570 series in which
+  about half of the gene values were replaced by 1: up to 1.7 in the values
+  that COCONUT receives, in 13% to 29% of them. Run on these three series,
+  the genes with FDR below 0.05 in the merged corrected data overlapped by
+  94% between the old and the new rule. Results do not change by
+  study, or by platform when no sample has tied values. The case
+  `platform_ties` is no longer an
+  expected failure. A platform block with missing values keeps the old
+  rule. That code path failed on pandas 3 and now works. Register entry
+  REG-005.
+
 ---
 
 ## [1.0.1] - 2026-12-08

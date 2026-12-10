@@ -46,7 +46,7 @@ That record also says which exported files each entry touches.
 | [REG-002](#reg-002-rs-rule-for-is-this-data-on-a-log-scale) | R's rule for "is this data on a log scale" | Copied R weakness | Decided: keep parity, warn the user. |
 | [REG-003](#reg-003-the-probe-average-and-missing-values) | The probe average and missing values | Unplanned deviation | **Resolved in 0.12.0: now matches R.** |
 | [REG-004](#reg-004-combat-batch-numbering) | ComBat batch numbering | Unplanned deviation | **Resolved in 1.0.1: now matches R.** |
-| [REG-005](#reg-005-quantile-normalization-and-ties) | Quantile normalization and ties | Unplanned deviation | Open: decide with the quantile normalization design question. |
+| [REG-005](#reg-005-quantile-normalization-and-ties) | Quantile normalization and ties | Unplanned deviation | **Resolved in 1.0.2: now matches R.** |
 | [REG-006](#reg-006-when-the-combat-solver-stops) | When the ComBat solver stops | Unplanned deviation | **Resolved in 1.0.1: now matches R.** |
 
 ---
@@ -439,7 +439,7 @@ comparison with R COCONUT runs on every test run.
 ## REG-005: Quantile normalization and ties
 
 **Kind:** Unplanned deviation, found while preparing the COCONUT parity
-test.
+test. **Resolved in 1.0.2: the library now matches R.**
 
 **What R does.**
 With `byPlatform = TRUE`, R COCONUT's `.CombatCustom()` quantile
@@ -448,49 +448,209 @@ normalizes the datasets of each platform together with
 Its default is `ties = TRUE`.
 Tied values in a sample share one rank, and get the same normalized
 value.
-For two tied values, that value is the average of the two quantiles
-they cover.
+That value is the reference distribution, interpolated at the average
+rank of the tied values.
+For two tied values, it is the average of the two quantiles they cover.
+For three, it is the middle one.
 
-**What we do.**
-`_apply_quantile_normalization()` in `coconut/coconut.py` ranks with
+**What we did before 1.0.2.**
+`_apply_quantile_normalization()` in `coconut/coconut.py` ranked with
 `rank(method="first")`.
-Tied values get distinct ranks in order of appearance, so they get
+Tied values got distinct ranks in order of appearance, so they got
 different normalized values.
 
-**Why.**
-Not a decision.
-The port did not copy limma's tie rule, and nobody had compared the two
-on tied data.
-Whether to match limma is part of the quantile normalization design
-question, which is still open.
+**What we do now.**
+`_quantile_normalize_block()` ranks ties with their average rank.
+It then interpolates the mean of each sorted rank at that rank, as
+limma does.
+Tied values get one shared value.
+Without ties, the result is the same as before.
 
-**How big.**
-Not measured on real series yet.
+A platform block with missing values (`NaN`) keeps the old rule.
+limma has its own rule for missing values, and it is not copied here.
+In practice the block has none, because the gene-level values that were
+missing are set to 1 before COCONUT runs (REG-003).
+
+**Why.**
+Parity, the first step of the policy.
+The port did not copy limma's tie rule, and nobody had compared the two
+on tied data until the COCONUT parity test existed.
+Matching R builds trust for users who compare the two versions.
+
+**How big (the old difference).**
 Only runs by platform are affected, because only they use quantile
 normalization.
 Within those, only samples with tied values change.
 Ties are rare in log-scale values with many decimals.
 They are common when values are stored with few decimals, or when many
 values sit at the same floor.
-On the synthetic case `platform_ties` (values rounded to one decimal),
-the corrected values are outside the parity tolerance.
+
+On the synthetic case `platform_ties` (3 datasets, 100 genes each, values
+rounded to one decimal), the old rule differed from R by up to 0.373 in
+the corrected values (7.6% relative, dataset 1 disease samples).
+`gamma_star` differed by up to 0.340 (7.8% relative).
+With the new rule, the largest difference to R over all seven comparisons
+is 9.8e-15 (5.6e-15 relative).
+Tie handling was the only cause.
+
+These numbers come from a synthetic case.
+They show that the rule is the cause. They do not show how large the
+effect is on real series.
+
+**How big on real series.**
+Measured on 2026-12-10 with `export-gene-level` and `quantile-ties`, one
+series on each of three platforms: GSE39088 (GPL570), GSE50635 (GPL6244)
+and GSE100163 (GPL6884), 13,623 genes that all three have.
+Control samples and disease samples are separate rows, as COCONUT
+normalizes them in two steps.
+"Tied" is the share of values that share their value with another gene in
+the same sample. "Changed" is the share of values that differ by more
+than 1e-8 between the old rule and the new one.
+
+| Platform | Group | Samples | Tied | Changed | Largest absolute | Largest relative |
+|----------|-------|--------:|-----:|--------:|-----------------:|-----------------:|
+| GPL570 | control | 64 | 50.7% | 12.7% | 1.66 | 1.66 |
+| GPL570 | disease | 78 | 49.6% | 29.2% | 0.85 | 0.85 |
+| GPL6244 | control | 16 | 1.12% | 1.04% | 5.1e-3 | 2.0e-3 |
+| GPL6244 | disease | 33 | 1.22% | 1.12% | 6.6e-3 | 2.5e-3 |
+| GPL6884 | control | 14 | 0.54% | 0.54% | 5.2e-4 | 5.9e-5 |
+| GPL6884 | disease | 55 | 0.55% | 0.55% | 4.7e-4 | 5.1e-5 |
+
+* **GPL6244 and GPL6884: ordinary rounding ties.**
+  About 1% or less of the values tie, almost every tied value changes, and
+  the largest relative difference is 2.5e-3 or less.
+* **GPL570 (GSE39088): large tie blocks.**
+  In every sample profiled, 43% to 54% of the genes have exactly 1.0.
+  The overall median is 1.0 and the range is 0 to 8.7 (control) or 6.3
+  (disease), where the other two series are on the usual log2 scale.
+  A gene value that is missing, `-Inf`, or at or below zero is set to 1
+  before COCONUT runs, as in R (REG-003), so these are placeholders.
+  The old rule gave the genes in such a block different values, between
+  the quantiles that the block covers. The new rule gives them one.
+  The two rules agree in the middle of a block, where every sample has a 1
+  at the same rank, and differ at its edges.
+  This is why only 12.7% (control) and 29.2% (disease) of the values
+  changed, though half are tied.
+  The largest absolute and relative differences are equal because the
+  affected values are about 1.
+* **What the 1s look like.**
+  No gene is at 1 in every sample.
+  For 97% of the genes (controls) and 99% (disease samples), the gene is at
+  1 in between a quarter and three quarters of its samples.
+  Which samples they are is almost unrelated from gene to gene (the mean
+  correlation of the "is 1" pattern between two samples is 0.03 or less).
+  Of the values that are not 1, 98% (controls) and 97% (disease) are below
+  1, with a median of 0.15 and 0.18.
+  This is the shape of values centered on zero, such as log ratios, after
+  everything at or below zero was set to 1.
+  It is not the shape of missing probes, which would hit the same genes in
+  every sample, and not the shape of log2 intensities, as in the other two
+  series (about 2 to 16, with no value at 1).
+* **Not confirmed:** what GSE39088's values are.
+  The GEO abstract describes a placebo-controlled trial of an interferon
+  kinoid in patients with SLE.
+  The processing of the values was not read, because the series matrix was
+  not available for this measurement.
+  Counting the values at or below zero in the raw series matrix would
+  settle it.
+
+Each platform in this measurement holds one series.
+A platform with several series is one block in COCONUT, and the result
+can differ.
+
+**What it changes in a run (old tag against new).**
+The same three series were run through COCONUT by platform with the code of
+1.0.1 and with the fix (`old_vs_new_tag.py`, results from 2026-12-10).
+With the old rule forced on, the new code reproduces 1.0.1 to 3e-14, so the
+tie rule is the only difference.
+
+* **Every platform's values move.**
+  ComBat estimates its parameters from all platforms together, so a change
+  in one platform changes the others.
+  The mean absolute change of a corrected value is 0.012 to 0.015, and the
+  largest is 0.5 to 1.4.
+* **GPL570 causes it.**
+  With the new rule on GPL570 only, the largest change is 1.40.
+  On GPL6244 only it is 0.016, and on GPL6884 only it is 0.0013.
+* **The contrast inside one series barely moves, except for GSE39088.**
+  The largest change in the disease-versus-control effect size (Hedges g) is
+  0.46 for GSE39088, 0.003 for GSE50635 and 0.0003 for GSE100163.
+* **A signature-like gene set changes by about 6%.**
+  On the merged corrected data, which is what the web app analyses, the rank
+  correlation of g is 0.996 and 97 and 91 of the top 100 up and down genes
+  are the same.
+  The genes with FDR below 0.05 are 1527 with the old rule and 1514 with the
+  new one, and 1473 are in both (overlap 94%).
+  With an effect size of at least 0.5 added, the sets are 427 and 418, with
+  401 in both (overlap 90%).
+  This is a proxy: the meta-analysis, filter and gene search stages were not
+  run.
+
+**What it touches.**
+Runs by platform, for samples with tied values.
+Corrected values and `gamma_star` change.
+The change is small for series with ordinary rounding ties, and can reach
+more than one log2 unit for a series where many values were replaced by 1.
+Runs by study do not change.
+Runs by platform without ties do not change.
 
 **Pinned by.**
-`tests/parity/test_coconut_parity.py`, case `platform_ties`.
-Its three tests are strict expected failures.
-If the tie handling ever matches limma, they pass, and `strict=True`
-turns that into a failure, so the mark gets removed.
+
+* `tests/parity/test_coconut_parity.py`, case `platform_ties`.
+  It is now a normal test, at `rtol = 1e-8` and `atol = 1e-10`.
+* `tests/coconut/test_coconut.py::TestQuantileNormalizationTies`:
+  hand-checked answers for a tie group of three and of two, shared values
+  inside a tie group, platforms that do not mix, one gene, and a block
+  with missing values.
+* `tests/parity/test_measure_quantile_ties.py` and
+  `tests/parity/test_measure_export_gene_level.py`: the measurement tool
+  below.
 
 **Reported upstream.** No.
 We would not report it.
 limma's rule is documented and intended.
-The difference is ours.
+The difference was ours.
 
 **Next step.**
-Decide with the quantile normalization design question.
-To match R, rank ties with their average rank and interpolate between
-quantiles, as `limma::normalizeQuantiles(ties = TRUE)` does.
-Then measure the effect on two or three real series by platform.
+Measure two or three real series by platform.
+The tool makes the input files for you.
+Write a pipeline config with the series (the `datasets` and `labeling`
+sections, as for `python -m src meta_analysis`), then run:
+
+```bash
+python tests/parity/measurements/measure_register_effects.py export-gene-level \
+    --config my_config.yaml --output-dir gene_level
+```
+
+It downloads the series, labels the samples, and writes the gene-level
+values that go into COCONUT: one control file and one disease file for
+each series, with the genes that every series has.
+COCONUT normalizes the controls and the disease samples in two steps, so
+they are measured in two runs.
+The tool prints both commands, ready to run.
+They look like this:
+
+```bash
+python tests/parity/measurements/measure_register_effects.py quantile-ties \
+    --series GSE50635_GPL6244_control=GPL6244=gene_level/GSE50635_GPL6244_control.csv \
+    --series GSE39088_GPL6244_control=GPL6244=gene_level/GSE39088_GPL6244_control.csv
+```
+
+If you already have gene-level files, write the same `--series` lines
+yourself.
+The tool prints the share of tied values, and the largest absolute and
+relative difference between the old rule and the new one, for each
+platform.
+It adds a callout when a difference is above `--threshold` (default 1e-8).
+Three series were measured on 2026-12-10 (see "How big on real series").
+Measure more series the same way, and add rows to the table.
+
+Open: confirm what GSE39088's values are, by counting the values at or
+below zero in the raw series matrix.
+If they are log ratios or centered values, the series does not belong in a
+COCONUT run with log2 intensities, and the web app could warn when a large
+share of a series' values is replaced by 1.
+That would need its own decision record. It is in the web app's backlog.
 
 ---
 

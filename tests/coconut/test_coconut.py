@@ -111,6 +111,7 @@ try:
         _int_eprior,
         _it_sol,
         _prepare_batch_labels,
+        _quantile_normalize_block,
         _split_combat_data,
         coconut,
         combine_coco_output,
@@ -1186,6 +1187,178 @@ class TestComBatchOrder:
         assert list(result.index) == genes
         assert list(result.columns) == samples
         assert np.allclose(result.values, expected, atol=1e-12)
+
+
+class TestQuantileNormalizationTies:
+    """Quantile normalization treats ties like ``limma::normalizeQuantiles``.
+
+    R COCONUT calls ``limma::normalizeQuantiles(ties = TRUE)`` for each
+    platform. Tied values in one sample get one shared value. That value is
+    the reference distribution, interpolated at the average rank of the tie
+    group. See REG-005 in the R parity register.
+    """
+
+    @staticmethod
+    def _normalize(values: np.ndarray, labels: list[str]) -> np.ndarray:
+        """Run the function on a genes by samples matrix and return the result."""
+        data = pd.DataFrame(
+            values.astype(float),
+            index=[f"g{i}" for i in range(values.shape[0])],
+            columns=[f"s{j}" for j in range(values.shape[1])],
+        )
+        _apply_quantile_normalization(data, np.array(labels))
+        return data.to_numpy()
+
+    def test_three_way_tie_uses_the_middle_reference_value(self):
+        """A tie group of three takes the reference value at its middle position.
+
+        Samples S1 and S2, five genes:
+
+            gene   S1   S2
+            a       7    1
+            b       7    2
+            c       7    6
+            d       1    7
+            e       9    9
+
+        Sorted S1 is [1, 7, 7, 7, 9]. Sorted S2 is [1, 2, 6, 7, 9].
+        The row means are [1, 4.5, 6.5, 7, 9].
+
+        S1 has a tie group of three at sorted positions 2 to 4. Its average
+        rank is 3, so all three values become the third reference value,
+        6.5. A plain average of the middle three reference values would
+        give 6.0, so this case pins the interpolation rule.
+        S2 has no ties and gets one reference value per rank.
+
+        The earlier rule (rank in order of appearance) gave
+        [4.5, 6.5, 7, 1, 9] for S1.
+        """
+        values = np.array([[7, 1], [7, 2], [7, 6], [1, 7], [9, 9]])
+
+        result = self._normalize(values, ["P1", "P1"])
+
+        np.testing.assert_allclose(result[:, 0], [6.5, 6.5, 6.5, 1.0, 9.0])
+        np.testing.assert_allclose(result[:, 1], [1.0, 4.5, 6.5, 7.0, 9.0])
+
+    def test_two_way_tie_uses_the_value_between_two_reference_values(self):
+        """A tie group of two takes the mean of its two reference values.
+
+        Samples S1 and S2, four genes:
+
+            gene   S1   S2
+            a       3    1
+            b       3    4
+            c       1    6
+            d       8    2
+
+        Sorted S1 is [1, 3, 3, 8]. Sorted S2 is [1, 2, 4, 6].
+        The row means are [1, 2.5, 3.5, 7].
+
+        S1 has a tie group of two at sorted positions 2 and 3. Its average
+        rank is 2.5, which is halfway between the second and third
+        reference values: (2.5 + 3.5) / 2 = 3.0.
+        S2 has no ties. Its ranks are [1, 3, 4, 2].
+
+        The earlier rule gave [2.5, 3.5, 1, 7] for S1.
+        """
+        values = np.array([[3, 1], [3, 4], [1, 6], [8, 2]])
+
+        result = self._normalize(values, ["P1", "P1"])
+
+        np.testing.assert_allclose(result[:, 0], [3.0, 3.0, 1.0, 7.0])
+        np.testing.assert_allclose(result[:, 1], [1.0, 3.5, 7.0, 2.5])
+
+    def test_without_ties_the_result_is_the_classical_rule(self):
+        """With no ties, every value becomes the reference value of its rank."""
+        rng = np.random.default_rng(7)
+        values = rng.normal(size=(40, 6))
+        reference = np.sort(values, axis=0).mean(axis=1)
+        ranks = values.argsort(axis=0).argsort(axis=0)
+
+        result = self._normalize(values, ["P1"] * 6)
+
+        np.testing.assert_allclose(result, reference[ranks], atol=1e-12)
+
+    def test_tied_values_share_one_value_and_order_is_kept(self):
+        """Tied values get one value, and distinct values keep their order.
+
+        Values are small whole numbers, so ties are common. The seed is fixed.
+        """
+        rng = np.random.default_rng(2026)
+        values = rng.integers(0, 6, size=(50, 5)).astype(float)
+
+        result = self._normalize(values, ["P1"] * 5)
+
+        for j in range(values.shape[1]):
+            column, normalized = values[:, j], result[:, j]
+            for tied_value in np.unique(column):
+                group = normalized[column == tied_value]
+                assert np.ptp(group) == 0.0, f"sample {j}, value {tied_value}"
+            order = np.argsort(column, kind="stable")
+            assert np.all(np.diff(normalized[order]) >= -1e-12), f"sample {j}"
+
+    def test_platforms_do_not_mix(self):
+        """The same tie in a second platform gets that platform's own reference.
+
+        Both platforms hold one sample with the pattern [5, 5, 5, 1, 9] over
+        five genes, and a second sample. P1 has the second sample
+        [1, 2, 3, 4, 5], so its row means are [1, 3.5, 4, 4.5, 7].
+        P2 has the second sample [10, 20, 30, 40, 50], so its row means are
+        [5.5, 12.5, 17.5, 22.5, 29.5].
+
+        The tie group of three has average rank 3, so it gets the third
+        row mean of its own platform: 4.0 in P1 and 17.5 in P2.
+        """
+        pattern = [5, 5, 5, 1, 9]
+        values = np.array(
+            [
+                [pattern[i], [1, 2, 3, 4, 5][i], pattern[i], [10, 20, 30, 40, 50][i]]
+                for i in range(5)
+            ]
+        )
+
+        result = self._normalize(values, ["P1", "P1", "P2", "P2"])
+
+        np.testing.assert_allclose(result[:, 0], [4.0, 4.0, 4.0, 1.0, 7.0])
+        np.testing.assert_allclose(result[:, 2], [17.5, 17.5, 17.5, 5.5, 29.5])
+
+    def test_one_gene_does_not_fail(self):
+        """A single gene gets the mean of the samples, with no error."""
+        values = np.array([[2.0, 4.0, 6.0]])
+
+        result = self._normalize(values, ["P1", "P1", "P1"])
+
+        np.testing.assert_allclose(result, [[4.0, 4.0, 4.0]])
+
+    def test_block_without_genes_is_returned_empty(self):
+        """An empty block comes back empty and does not raise."""
+        result = _quantile_normalize_block(np.empty((0, 3)))
+
+        assert result.shape == (0, 3)
+
+    def test_block_with_missing_values_keeps_them_missing(self):
+        """A block with NaN keeps its NaN cells and gets finite values elsewhere.
+
+        limma has its own rule for missing values. It is not implemented
+        here, so only the NaN positions are pinned.
+        """
+        values = np.array([[1.0, 2.0], [np.nan, 4.0], [3.0, 6.0], [5.0, np.nan]])
+
+        result = self._normalize(values, ["P1", "P1"])
+
+        np.testing.assert_array_equal(np.isnan(result), np.isnan(values))
+        assert np.isfinite(result[~np.isnan(values)]).all()
+
+    def test_a_clean_platform_is_not_affected_by_a_platform_with_missing_values(self):
+        """Each platform picks its own rule. A NaN in P2 does not change P1."""
+        clean = np.array([[7, 1], [7, 2], [7, 6], [1, 7], [9, 9]], dtype=float)
+        dirty = np.array([[1.0, 2.0], [np.nan, 4.0], [3.0, 6.0], [5.0, 7.0], [8.0, 9.0]])
+        values = np.hstack([clean, dirty])
+
+        result = self._normalize(values, ["P1", "P1", "P2", "P2"])
+
+        np.testing.assert_allclose(result[:, 0], [6.5, 6.5, 6.5, 1.0, 9.0])
+        assert np.isnan(result[1, 2])
 
 
 class TestIterativeSolver:
