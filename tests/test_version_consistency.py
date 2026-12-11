@@ -80,3 +80,37 @@ def test_major_version_is_one_from_the_on_prem_release() -> None:
 def test_version_has_three_numeric_parts() -> None:
     """``MAJOR.MINOR.PATCH``, as in the changelog headings and the tags."""
     assert re.fullmatch(r"\d+\.\d+\.\d+", _pyproject_version())
+
+
+def test_citation_page_examples_name_this_version() -> None:
+    """Every version in the citation page examples is the current version.
+
+    The page repeats the version in its BibTeX, RIS, APA and text examples.
+    Nobody noticed when a release left one of them behind, so a test does.
+    The one other number of this shape is the version of the Citation File
+    Format itself (``cff-version``). It is not the package version, so the
+    lines that carry it are skipped.
+
+    If you add a version number that is not ours to this page, give it a
+    different shape, or skip its line here.
+    """
+    found: list[str] = []
+    for line in _read("docs/about/citation.md").splitlines():
+        if line.lstrip().startswith("cff-version:"):
+            continue
+        found.extend(re.findall(r"\b\d+\.\d+\.\d+\b", line))
+    assert found, "docs/about/citation.md names no version"
+    assert set(found) == {_pyproject_version()}
+
+
+def test_citation_page_cff_example_has_the_release_date() -> None:
+    """The ``CITATION.cff`` example on the citation page has the real date."""
+    page = re.search(
+        r"^date-released:\s*\"?([\d-]+)\"?\s*$",
+        _read("docs/about/citation.md"),
+        re.MULTILINE,
+    )
+    assert page, "docs/about/citation.md has no date-released line"
+    real = re.search(r"^date-released:\s*\"?([\d-]+)\"?\s*$", _read("CITATION.cff"), re.MULTILINE)
+    assert real, "CITATION.cff has no date-released line"
+    assert page.group(1) == real.group(1)

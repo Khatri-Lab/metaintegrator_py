@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use this software, please cite both the software and the original methodology paper."
 type: software
 title: "MetaIntegrator-py"
-version: 1.0.1
-date-released: 2026-12-08
+version: 1.0.2
+date-released: 2026-12-10
 url: "https://github.com/Khatri-Lab/metaintegrator_py"
 repository-code: "https://github.com/Khatri-Lab/metaintegrator_py"
 license: Apache-2.0

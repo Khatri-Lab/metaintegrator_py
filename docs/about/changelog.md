@@ -36,6 +36,14 @@ installed it with that number, so runs made with them record
 
 ## [Unreleased]
 
+---
+
+## [1.0.2] - 2026-12-10
+
+Patch release. It makes COCONUT quantile normalization by platform treat
+tied values like R. It also adds two commands to the register
+measurement tool.
+
 ### Added
 - **A `quantile-ties` command in the register measurement tool.**
   `python tests/parity/measurements/measure_register_effects.py quantile-ties`
@@ -69,11 +77,11 @@ installed it with that number, so runs made with them record
   that COCONUT receives, in 13% to 29% of them. Run on these three series,
   the genes with FDR below 0.05 in the merged corrected data overlapped by
   94% between the old and the new rule. Results do not change by
-  study, or by platform when no sample has tied values. The case
-  `platform_ties` is no longer an
-  expected failure. A platform block with missing values keeps the old
-  rule. That code path failed on pandas 3 and now works. Register entry
-  REG-005.
+  study, or by platform when no sample has tied values. Runs by platform
+  made with library 1.0.1 or earlier can be affected. The case
+  `platform_ties` is no longer an expected failure. A platform block
+  with missing values keeps the old rule. That code path failed on
+  pandas 3 and now works. Register entry REG-005.
 
 ---
 
@@ -434,6 +442,7 @@ MetaIntegrator-py v0.10.0 (formerly v1.0.0) represents a complete Python port of
 
 | Version | Date | Key Features                        |
 |---------|------|-------------------------------------|
+| 1.0.2 | 2026-12-10 | COCONUT quantile normalization by platform treats tied values like R |
 | 1.0.1 | 2026-12-08 | COCONUT batch numbering fix, R parity test for COCONUT, CI |
 | 1.0.0 | 2026-11-04 | On-prem release: R-parity signature scoring, R-parity LOO filter, GEO over HTTPS |
 | 0.11.0 | 2026-06-10 | R end-to-end parity (formerly 1.1.0) |
